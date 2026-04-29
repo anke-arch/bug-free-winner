@@ -1,0 +1,710 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>AI 手势控制 3D 宇宙</title>
+    <style>
+        body {
+            margin: 0;
+            overflow: hidden;
+            background-color: #050505;
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            user-select: none;
+        }
+
+        #canvas-container {
+            width: 100vw;
+            height: 100vh;
+            position: absolute;
+            top: 0;
+            left: 0;
+            z-index: 1;
+        }
+
+        /* 隐藏的 Video 元素，用于 AI 分析 */
+        #input-video {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 1px;
+            height: 1px;
+            opacity: 0;
+            pointer-events: none;
+        }
+
+        /* UI Overlay */
+        #ui-layer {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            z-index: 10;
+            pointer-events: none;
+        }
+
+        /* Loading Screen */
+        #loader {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            background: #000;
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            align-items: center;
+            color: #ffaa00;
+            z-index: 100;
+            transition: opacity 0.5s ease;
+        }
+        .spinner {
+            width: 40px;
+            height: 40px;
+            border: 4px solid #333;
+            border-top: 4px solid #ffaa00;
+            border-radius: 50%;
+            animation: spin 1s linear infinite;
+            margin-bottom: 20px;
+        }
+        @keyframes spin { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }
+
+        /* Status & Feedback */
+        #status-panel {
+            position: absolute;
+            bottom: 20px;
+            left: 20px;
+            color: rgba(255, 255, 255, 0.8);
+            font-size: 14px;
+            background: rgba(0, 0, 0, 0.6);
+            padding: 15px;
+            border-radius: 8px;
+            backdrop-filter: blur(8px);
+            border-left: 4px solid #ffaa00;
+            pointer-events: auto;
+        }
+        .status-item { margin-bottom: 8px; display: flex; align-items: center; gap: 10px; font-weight: bold; }
+        .indicator { width: 12px; height: 12px; border-radius: 50%; background: #555; transition: background 0.3s, box-shadow 0.3s; }
+        .indicator.active { background: #00ff88; box-shadow: 0 0 12px #00ff88; }
+        .indicator.error { background: #ff4444; box-shadow: 0 0 12px #ff4444; }
+        .instructions { margin-top:10px; font-size:12px; opacity: 0.7; font-weight: normal; line-height: 1.5; }
+
+        /* Fullscreen Button */
+        #fullscreen-btn {
+            position: absolute;
+            bottom: 20px;
+            right: 20px;
+            pointer-events: auto;
+            background: rgba(255, 255, 255, 0.1);
+            backdrop-filter: blur(5px);
+            border: 1px solid rgba(255, 255, 255, 0.2);
+            color: white;
+            padding: 10px 20px;
+            border-radius: 30px;
+            cursor: pointer;
+            transition: all 0.3s;
+            font-weight: bold;
+            letter-spacing: 1px;
+        }
+        #fullscreen-btn:hover { background: rgba(255, 255, 255, 0.25); transform: scale(1.05); }
+
+        /* lil-gui customization */
+        .lil-gui { 
+            --background-color: rgba(15, 15, 15, 0.85);
+            --text-color: #eee;
+        }
+        .lil-gui.autoPlace { top: 20px; right: 20px; pointer-events: auto; }
+    </style>
+    
+    <!-- MediaPipe Dependencies -->
+    <script src="https://unpkg.com/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+    <script src="https://unpkg.com/@mediapipe/control_utils/control_utils.js" crossorigin="anonymous"></script>
+    <script src="https://unpkg.com/@mediapipe/drawing_utils/drawing_utils.js" crossorigin="anonymous"></script>
+    <script src="https://unpkg.com/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+</head>
+<body>
+
+    <div id="loader">
+        <div class="spinner"></div>
+        <div id="loading-text">正在启动核心引擎与 AI 模型...</div>
+    </div>
+
+    <video id="input-video"></video>
+    <div id="canvas-container"></div>
+
+    <div id="ui-layer">
+        <div id="status-panel">
+            <div class="status-item">
+                <div id="cam-indicator" class="indicator"></div>
+                <span id="cam-text">等待摄像头...</span>
+            </div>
+            <div class="status-item">
+                <div id="hand-indicator" class="indicator"></div>
+                <span id="hand-text">未检测到手掌</span>
+            </div>
+            <div class="instructions">
+                🌌 操作指南：<br>
+                1. 允许浏览器使用摄像头<br>
+                2. ✋ <b>张开手掌</b> = 宇宙膨胀 / 轨道扩散<br>
+                3. ✊ <b>握紧拳头</b> = 引力坍缩 / 聚拢<br>
+                4. 🤚 <b>上下左右移动</b> = 联动旋转视角
+            </div>
+        </div>
+        <button id="fullscreen-btn">全屏沉浸体验</button>
+    </div>
+
+    <!-- Three.js Import Map -->
+    <script type="importmap">
+        {
+            "imports": {
+                "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+                "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+            }
+        }
+    </script>
+
+    <script type="module">
+        import * as THREE from 'three';
+        import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+        import { GUI } from 'three/addons/libs/lil-gui.module.min.js';
+
+        // --- 全局状态配置 ---
+        const state = {
+            particleCount: 16000, 
+            particleSize: 0.15,
+            shape: 'SolarSystem',  // 默认模式
+            color: '#FDB813',      // 基础色
+            baseSpread: 1.0,       // GUI 基础缩放      
+            handSpreadFactor: 1.0, // AI 手势倍率
+            lerpSpeed: 0.05,       // 动画平滑度
+            isHandDetected: false,
+            targetRotationX: 0,
+            targetRotationY: 0,
+            handX: 0, 
+            handY: 0
+        };
+
+        // --- Three.js 核心变量 ---
+        let scene, camera, renderer, controls;
+        let particles, geometry, material;
+        let targetPositions = [];
+        let clock = new THREE.Clock();
+
+        // --- DOM 元素引用 ---
+        const videoElement = document.getElementById('input-video');
+        const loader = document.getElementById('loader');
+        const loadingText = document.getElementById('loading-text');
+        const camIndicator = document.getElementById('cam-indicator');
+        const handIndicator = document.getElementById('hand-indicator');
+        const handText = document.getElementById('hand-text');
+        const fullscreenBtn = document.getElementById('fullscreen-btn');
+
+        // --- 系统初始化 ---
+        initThree();
+        initMediaPipe();
+        setupUI();
+        animate();
+
+        // ==========================================
+        // 1. Three.js 图形渲染引擎
+        // ==========================================
+        function initThree() {
+            const container = document.getElementById('canvas-container');
+
+            scene = new THREE.Scene();
+            scene.fog = new THREE.FogExp2(0x000000, 0.0012);
+
+            camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.1, 2000);
+            camera.position.set(0, 40, 60);
+
+            renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2)); // 限制像素比优化性能
+            renderer.setClearColor(0x000000);
+            container.appendChild(renderer.domElement);
+
+            controls = new OrbitControls(camera, renderer.domElement);
+            controls.enableDamping = true;
+            controls.dampingFactor = 0.05;
+            controls.autoRotate = true;
+            controls.autoRotateSpeed = 0.8;
+
+            createParticles();
+            transformShape(state.shape);
+
+            window.addEventListener('resize', () => {
+                camera.aspect = window.innerWidth / window.innerHeight;
+                camera.updateProjectionMatrix();
+                renderer.setSize(window.innerWidth, window.innerHeight);
+            });
+
+            // 全屏处理（带错误捕获）
+            fullscreenBtn.addEventListener('click', async () => {
+                try {
+                    if (!document.fullscreenElement) {
+                        if (document.documentElement.requestFullscreen) {
+                            await document.documentElement.requestFullscreen();
+                        }
+                    } else {
+                        if (document.exitFullscreen) {
+                            await document.exitFullscreen();
+                        }
+                    }
+                } catch (err) {
+                    console.warn("全屏模式请求被拒绝:", err);
+                    fullscreenBtn.innerText = "环境限制，无法全屏";
+                    setTimeout(() => fullscreenBtn.innerText = "全屏沉浸体验", 2000);
+                }
+            });
+        }
+
+        function createParticles() {
+            geometry = new THREE.BufferGeometry();
+            const positions = new Float32Array(state.particleCount * 3);
+            const colors = new Float32Array(state.particleCount * 3);
+            const colorObj = new THREE.Color(state.color);
+
+            // 初始散布
+            for (let i = 0; i < state.particleCount; i++) {
+                positions[i*3] = (Math.random() - 0.5) * 200;
+                positions[i*3+1] = (Math.random() - 0.5) * 200;
+                positions[i*3+2] = (Math.random() - 0.5) * 200;
+
+                colors[i*3] = colorObj.r;
+                colors[i*3+1] = colorObj.g;
+                colors[i*3+2] = colorObj.b;
+            }
+
+            geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+            geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+
+            // 生成辉光发光纹理
+            const canvas = document.createElement('canvas');
+            canvas.width = 32; canvas.height = 32;
+            const ctx = canvas.getContext('2d');
+            const grad = ctx.createRadialGradient(16,16,0,16,16,16);
+            grad.addColorStop(0, 'rgba(255,255,255,1)');
+            grad.addColorStop(0.2, 'rgba(255,255,255,0.8)');
+            grad.addColorStop(0.5, 'rgba(255,255,255,0.2)');
+            grad.addColorStop(1, 'rgba(0,0,0,0)');
+            ctx.fillStyle = grad;
+            ctx.fillRect(0,0,32,32);
+
+            material = new THREE.PointsMaterial({
+                size: state.particleSize,
+                map: new THREE.CanvasTexture(canvas),
+                vertexColors: true,
+                blending: THREE.AdditiveBlending, // 加法混合，越密集越亮
+                depthWrite: false,
+                transparent: true,
+                opacity: 0.9
+            });
+
+            particles = new THREE.Points(geometry, material);
+            scene.add(particles);
+        }
+
+        // 核心数学建模与坐标映射
+        function transformShape(type) {
+            targetPositions = [];
+            const count = state.particleCount;
+            const colors = geometry.attributes.color.array;
+            
+            // 银河系预定义颜色
+            const colorInside = new THREE.Color('#ffddaa'); 
+            const colorOutside = new THREE.Color('#3366ff');
+
+            switch(type) {
+                case 'SolarSystem':
+                    const bodies = [
+                        { name: 'Sun', dist: 0, size: 5, count: 3500, color: '#FDB813' },
+                        { name: 'Mercury', dist: 8, size: 0.6, count: 200, color: '#A5A5A5' },
+                        { name: 'Venus', dist: 12, size: 0.9, count: 300, color: '#E3BB76' },
+                        { name: 'Earth', dist: 16, size: 1.0, count: 400, color: '#22A6B3' },
+                        { name: 'Mars', dist: 21, size: 0.7, count: 300, color: '#DD4B39' },
+                        { name: 'Asteroids', dist: 26, size: 0, range: 3, type: 'ring', count: 1800, color: '#666666' },
+                        { name: 'Jupiter', dist: 35, size: 2.8, count: 1200, color: '#D99D73' },
+                        { name: 'Saturn', dist: 48, size: 2.4, count: 900, color: '#F4D03F' },
+                        { name: 'SaturnRing', dist: 48, size: 0, range: 4.5, type: 'ring', count: 700, color: '#F4E6A8' },
+                        { name: 'Uranus', dist: 62, size: 1.5, count: 600, color: '#7DE3F4' },
+                        { name: 'Neptune', dist: 74, size: 1.4, count: 600, color: '#3742FA' },
+                        { name: 'Pluto', dist: 85, size: 0.4, count: 100, color: '#95A5A6' },
+                    ];
+
+                    let pIndex = 0;
+
+                    const addP = (x, y, z, hexColor) => {
+                        if(pIndex >= count) return;
+                        targetPositions.push(x, y, z);
+                        const c = new THREE.Color(hexColor);
+                        colors[pIndex*3] = Math.min(1, Math.max(0, c.r + (Math.random()-0.5)*0.1));
+                        colors[pIndex*3+1] = Math.min(1, Math.max(0, c.g + (Math.random()-0.5)*0.1));
+                        colors[pIndex*3+2] = Math.min(1, Math.max(0, c.b + (Math.random()-0.5)*0.1));
+                        pIndex++;
+                    };
+
+                    bodies.forEach(body => {
+                        const orbitAngle = Math.random() * Math.PI * 2; // 行星在轨道上的位置
+                        for(let k=0; k<body.count; k++) {
+                            if (body.type === 'ring') {
+                                const angle = Math.random() * Math.PI * 2;
+                                const d = body.dist + (Math.random()-0.5) * body.range;
+                                const rx = Math.cos(angle) * d;
+                                const rz = Math.sin(angle) * d;
+                                // 土星环扁平，小行星带有些厚度
+                                const ry = body.name === 'SaturnRing' ? (Math.random()-0.5)*0.5 : (Math.random()-0.5)*2;
+                                addP(rx, ry, rz, body.color);
+                            } else {
+                                const u = Math.random();
+                                const v = Math.random();
+                                const theta = 2 * Math.PI * u;
+                                const phi = Math.acos(2 * v - 1);
+                                const r = body.size * Math.cbrt(Math.random());
+
+                                const lx = r * Math.sin(phi) * Math.cos(theta);
+                                const ly = r * Math.sin(phi) * Math.sin(theta);
+                                const lz = r * Math.cos(phi);
+
+                                const wx = lx + Math.cos(orbitAngle) * body.dist;
+                                const wy = ly;
+                                const wz = lz + Math.sin(orbitAngle) * body.dist;
+                                addP(wx, wy, wz, body.color);
+                            }
+                        }
+                    });
+
+                    // 剩余粒子做深空星尘
+                    while(pIndex < count) {
+                        const r = 120 + Math.random() * 150;
+                        const theta = Math.random() * Math.PI * 2;
+                        const phi = Math.acos(2 * Math.random() - 1);
+                        addP(r * Math.sin(phi) * Math.cos(theta), r * Math.sin(phi) * Math.sin(theta), r * Math.cos(phi), '#444455');
+                    }
+                    geometry.attributes.color.needsUpdate = true;
+                    break;
+
+                case 'Galaxy':
+                    for(let i=0; i<count; i++) {
+                        const arms = 5;
+                        const maxRadius = 50;
+                        const r = Math.pow(Math.random(), 1.5) * maxRadius;
+                        const spinAngle = r * 0.4; 
+                        const branchAngle = ((i % arms) / arms) * Math.PI * 2;
+                        
+                        const randomX = Math.pow(Math.random(), 3) * (Math.random() < 0.5 ? 1 : -1) * (1 + r * 0.1);
+                        const randomY = Math.pow(Math.random(), 3) * (Math.random() < 0.5 ? 1 : -1) * (1 + r * 0.1);
+                        const randomZ = Math.pow(Math.random(), 3) * (Math.random() < 0.5 ? 1 : -1) * (1 + r * 0.1);
+
+                        const x = Math.cos(branchAngle + spinAngle) * r + randomX;
+                        const z = Math.sin(branchAngle + spinAngle) * r + randomZ;
+                        const y = randomY * 2.0 * Math.exp(-r * 0.05);
+
+                        targetPositions.push(x, y, z);
+
+                        const mixedColor = colorInside.clone();
+                        const radiusRatio = Math.min(r / (maxRadius * 0.8), 1); 
+                        mixedColor.lerp(colorOutside, radiusRatio);
+                        mixedColor.r += (Math.random() - 0.5) * 0.1;
+                        mixedColor.g += (Math.random() - 0.5) * 0.1;
+                        mixedColor.b += (Math.random() - 0.5) * 0.1;
+
+                        colors[i*3] = mixedColor.r;
+                        colors[i*3+1] = mixedColor.g;
+                        colors[i*3+2] = mixedColor.b;
+                    }
+                    geometry.attributes.color.needsUpdate = true;
+                    break;
+
+                case 'Heart':
+                    for(let i=0; i<count; i++) {
+                        const t = Math.random() * Math.PI * 2;
+                        const r = Math.sqrt(Math.random()); 
+                        let x = 16 * Math.pow(Math.sin(t), 3);
+                        let y = 13 * Math.cos(t) - 5 * Math.cos(2*t) - 2 * Math.cos(3*t) - Math.cos(4*t);
+                        let z = (Math.random()-0.5) * 6;
+                        x *= r; y *= r;
+                        targetPositions.push(x, y, z);
+                    }
+                    break; 
+
+                case 'Flower':
+                    for(let i=0; i<count; i++) {
+                        const k = 5; 
+                        const theta = Math.random() * Math.PI * 2;
+                        const phi = (Math.random() - 0.5) * Math.PI;
+                        const rBase = 12 * Math.cos(k * theta) + 8;
+                        const r = rBase * Math.random();
+                        targetPositions.push(
+                            r * Math.cos(theta) * Math.cos(phi),
+                            r * Math.sin(theta) * Math.cos(phi),
+                            r * Math.sin(phi) * 0.5
+                        );
+                    }
+                    break;
+                
+                case 'Saturn':
+                    for(let i=0; i<count; i++) {
+                        if(i < count * 0.6) {
+                            const r = 9 * Math.cbrt(Math.random());
+                            const theta = Math.random() * Math.PI * 2;
+                            const phi = Math.acos(2 * Math.random() - 1);
+                            targetPositions.push(
+                                r * Math.sin(phi) * Math.cos(theta),
+                                r * Math.sin(phi) * Math.sin(theta),
+                                r * Math.cos(phi)
+                            );
+                        } else {
+                            const r = 14 + Math.random() * 8;
+                            const theta = Math.random() * Math.PI * 2;
+                            targetPositions.push(
+                                r * Math.cos(theta),
+                                (Math.random()-0.5) * 0.5,
+                                r * Math.sin(theta)
+                            );
+                        }
+                    }
+                    break;
+
+                case 'Fireworks':
+                    for(let i=0; i<count; i++) {
+                        const r = 20 * Math.pow(Math.random(), 0.3);
+                        const theta = Math.random() * Math.PI * 2;
+                        const phi = Math.acos(2 * Math.random() - 1);
+                        targetPositions.push(
+                            r * Math.sin(phi) * Math.cos(theta),
+                            r * Math.sin(phi) * Math.sin(theta),
+                            r * Math.cos(phi)
+                        );
+                    }
+                    break;
+
+                case 'Bacteria':
+                    for(let i=0; i<count; i++) {
+                        const theta = Math.random() * Math.PI * 2;
+                        const phi = Math.acos(2 * Math.random() - 1);
+                        let r = 10;
+                        r += Math.sin(theta * 8) * Math.cos(phi * 8) * 1.5; 
+                        r += Math.sin(theta * 3) * 1.5; 
+                        r *= Math.pow(Math.random(), 0.1);
+                        targetPositions.push(
+                            r * Math.sin(phi) * Math.cos(theta),
+                            r * Math.sin(phi) * Math.sin(theta),
+                            r * Math.cos(phi)
+                        );
+                    }
+                    break;
+
+                case 'Cube':
+                    for(let i=0; i<count; i++) {
+                        const size = 20;
+                        targetPositions.push(
+                            (Math.random() - 0.5) * size,
+                            (Math.random() - 0.5) * size,
+                            (Math.random() - 0.5) * size
+                        );
+                    }
+                    break;
+            }
+        }
+
+        // ==========================================
+        // 2. 边缘 AI 视觉推理 (MediaPipe Hands)
+        // ==========================================
+        async function initMediaPipe() {
+            // 安全的异步轮询等待全局变量挂载完毕
+            const waitForGlobal = (name) => {
+                return new Promise((resolve) => {
+                    if (window[name]) return resolve();
+                    const interval = setInterval(() => {
+                        if (window[name]) {
+                            clearInterval(interval);
+                            resolve();
+                        }
+                    }, 100);
+                });
+            };
+
+            loadingText.innerText = "正在加载视觉计算模块...";
+            try {
+                await Promise.all([waitForGlobal('Hands'), waitForGlobal('Camera')]);
+            } catch (e) {
+                console.error("加载超时", e);
+                loadingText.innerText = "模块加载失败，请检查网络或刷新页面";
+                return;
+            }
+
+            const hands = new window.Hands({locateFile: (file) => {
+                return `https://unpkg.com/@mediapipe/hands/${file}`;
+            }});
+
+            hands.setOptions({
+                maxNumHands: 1,
+                modelComplexity: 1, // 性能平衡模式
+                minDetectionConfidence: 0.5,
+                minTrackingConfidence: 0.5
+            });
+
+            hands.onResults(onHandResults);
+
+            const cameraUtils = new window.Camera(videoElement, {
+                onFrame: async () => {
+                    await hands.send({image: videoElement});
+                },
+                width: 640,
+                height: 480
+            });
+
+            cameraUtils.start()
+                .then(() => {
+                    loadingText.innerText = "AI 引擎启动成功！";
+                    camIndicator.classList.add('active');
+                    document.getElementById('cam-text').innerText = "系统运行中";
+                    setTimeout(() => {
+                        loader.style.opacity = 0;
+                        setTimeout(() => loader.style.display = 'none', 500);
+                    }, 1500);
+                })
+                .catch(err => {
+                    console.error(err);
+                    loadingText.innerText = "未获取摄像头权限";
+                    camIndicator.classList.add('error');
+                    document.getElementById('cam-text').innerText = "无法访问相机";
+                });
+        }
+
+        function onHandResults(results) {
+            if (results.multiHandLandmarks && results.multiHandLandmarks.length > 0) {
+                state.isHandDetected = true;
+                handIndicator.classList.add('active');
+                
+                const landmarks = results.multiHandLandmarks[0];
+                const wrist = landmarks[0];
+                const tips = [4, 8, 12, 16, 20]; // 大拇指到小指的指尖索引
+                
+                // 1. 物理距离计算：评估张开/握拳状态
+                let totalDist = 0;
+                tips.forEach(idx => {
+                    const tip = landmarks[idx];
+                    const d = Math.sqrt(
+                        Math.pow(tip.x - wrist.x, 2) + 
+                        Math.pow(tip.y - wrist.y, 2) + 
+                        Math.pow(tip.z - wrist.z, 2)
+                    );
+                    totalDist += d;
+                });
+                
+                // 将平均距离映射为张力系数
+                const avgDist = totalDist / 5;
+                let openness = (avgDist - 0.15) * 3.5; 
+                openness = Math.max(0.2, Math.min(2.5, openness)); // 阈值锁定
+                
+                const targetFactor = openness * 2.0; 
+                // 平滑插值更新扩散系数
+                state.handSpreadFactor += (targetFactor - state.handSpreadFactor) * 0.15;
+                
+                // 2. 空间位置计算：控制系统旋转
+                const palmCenter = landmarks[9]; // 中指根部作为掌心基准
+                state.handX = (1 - palmCenter.x) * 2 - 1; 
+                state.handY = palmCenter.y * 2 - 1;
+
+                state.targetRotationY = state.handX * 1.5; 
+                state.targetRotationX = state.handY * 1.0; 
+
+                handText.innerText = `AI 协同中 | 张力: ${state.handSpreadFactor.toFixed(2)}`;
+                controls.autoRotate = false; // 手动接管视角
+
+            } else {
+                state.isHandDetected = false;
+                handIndicator.classList.remove('active');
+                handText.innerText = "未检测到物理输入";
+                
+                // 缓慢恢复初始状态
+                state.handSpreadFactor += (1.0 - state.handSpreadFactor) * 0.05;
+                state.targetRotationX += (0 - state.targetRotationX) * 0.05;
+                state.targetRotationY += (0 - state.targetRotationY) * 0.05;
+                controls.autoRotate = true; // 恢复自转
+            }
+        }
+
+        // ==========================================
+        // 3. UI 交互与渲染循环
+        // ==========================================
+        function setupUI() {
+            const gui = new GUI({ title: '控制面板' });
+            
+            gui.add(state, 'shape', ['SolarSystem', 'Galaxy', 'Heart', 'Flower', 'Saturn', 'Fireworks', 'Bacteria', 'Cube']).name('宇宙拓扑')
+                .onChange(val => {
+                    transformShape(val);
+                    // 仅当模型不是混合色模型时，才应用单色面板的值
+                    if (val !== 'Galaxy' && val !== 'SolarSystem') {
+                        const colors = {
+                            'Heart':'#ff0055', 'Flower':'#ffaa00', 'Saturn':'#0088ff', 
+                            'Fireworks':'#ff00ff', 'Bacteria': '#88ff00', 'Cube': '#00ffaa'
+                        };
+                        if(colors[val]) {
+                            state.color = colors[val];
+                            updateColor(state.color);
+                        }
+                    }
+                });
+
+            gui.addColor(state, 'color').name('粒子基色').onChange(updateColor);
+            gui.add(state, 'particleSize', 0.05, 0.4).name('物质体积').onChange(v => material.size = v);
+            gui.add(state, 'baseSpread', 0.5, 3.0).name('空间标度');
+            
+            const debugFolder = gui.addFolder('实时张量数据');
+            debugFolder.add(state, 'handSpreadFactor').name('膨胀倍率').listen().disable();
+            debugFolder.add(state, 'handX').name('坐标 X').listen().disable();
+            debugFolder.add(state, 'handY').name('坐标 Y').listen().disable();
+            debugFolder.close(); // 默认折叠数据面板
+        }
+
+        function updateColor(hex) {
+            const c = new THREE.Color(hex);
+            const colors = geometry.attributes.color.array;
+            for(let i=0; i<state.particleCount; i++) {
+                colors[i*3] = c.r;
+                colors[i*3+1] = c.g;
+                colors[i*3+2] = c.b;
+            }
+            geometry.attributes.color.needsUpdate = true;
+        }
+
+        function animate() {
+            requestAnimationFrame(animate);
+            controls.update();
+            
+            const time = clock.getElapsedTime();
+            const positions = geometry.attributes.position.array;
+            const finalSpread = state.baseSpread * state.handSpreadFactor;
+
+            // 应用手势旋转矩阵
+            if (particles) {
+                particles.rotation.x += (state.targetRotationX - particles.rotation.x) * 0.08;
+                particles.rotation.y += (state.targetRotationY - particles.rotation.y) * 0.08;
+            }
+
+            for(let i=0; i<state.particleCount; i++) {
+                const ix = i * 3;
+                let tx = targetPositions[ix] * finalSpread;
+                let ty = targetPositions[ix+1] * finalSpread;
+                let tz = targetPositions[ix+2] * finalSpread;
+
+                // 物理震荡频段映射：加入微弱的正弦波模拟生命迹象/引力摄动
+                const breathe = 1.0 + Math.sin(time * 2.5 + i * 0.02) * 0.015;
+                tx *= breathe; ty *= breathe; tz *= breathe;
+
+                // 线性插值（Lerp）实现丝滑动画过渡
+                positions[ix]   += (tx - positions[ix]) * state.lerpSpeed;
+                positions[ix+1] += (ty - positions[ix+1]) * state.lerpSpeed;
+                positions[ix+2] += (tz - positions[ix+2]) * state.lerpSpeed;
+            }
+
+            geometry.attributes.position.needsUpdate = true;
+            renderer.render(scene, camera);
+        }
+    </script>
+</body>
+</html>
